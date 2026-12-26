@@ -326,7 +326,7 @@
 織物,パシュミナ毛織物,Pashmina Wool Textiles,done,pashmina_yak_wool.png,"clean, checked blue bg; resized from 79% to 68% bbox; dusty rose/slate-blue shawl over brown yak blanket roll | 旧名: パシュミナ原毛・ヤク毛織物"
 織物,カシュガル絨毯,Kashgar Carpets,done,kashgar_carpets.png,"clean, checked green bg; resized from 94% to 68% bbox; interior holes natural (tassel gaps); rolled carpet w/ beater comb (sets carpet baseline)"
 織物,ブハラ・ギュル絨毯,Bukhara Gul Rugs,done,bukhara_rugs.png,"clean, checked green bg; resized from 92% to 68% bbox; flat wine-red gul rug w/ folded corner; slightly more photoreal than other icons | 旧名: ブハラ絨毯"
-織物,ムスリン（極細綿布）,Muslin Fine Cotton,done,muslin_fine_cotton.png,"clean, checked dark/parchment bg; bbox already ~69%; sheer ivory gauze on frame stand (sets thin-cotton baseline); interior holes natural"
+織物,ムスリン（極細綿布）,Muslin Fine Cotton,done,muslin_gauze.png,"clean, checked dark/parchment bg; bbox already ~69%; sheer ivory gauze on frame stand (sets thin-cotton baseline); interior holes natural | 上書きされていた元画像をgit履歴(03ca6ae)から復元"
 織物,タブリーズ絨毯,Tabriz Rugs,done,tabriz_rugs_carpets.png,"clean, checked green bg; resized from 99% to 68% bbox (raw fringe tip touched left edge by 3px, invisible after rescale); two stacked rugs w/ folded corner + yarn + knife | 旧名: タブリーズ絨毯"
 織物,モスリン織物,Mosul Muslin Fabric,done,mosul_muslin_fabric.png,"clean, checked blue/dark bg; resized from 97% to 68% bbox; folded muslin in reed basket + clay jar + palm leaves + cord | 旧名: モスリン織物"
 織物,ダマスク織,Damask Fabric,done,damask_fabric.png,"clean, checked red/white bg; resized from 99% to 68% bbox; teal-blue/silver pomegranate damask, dowel roll + pattern block + thread spool"
