@@ -149,6 +149,8 @@
   .title-restart-btn{background:none;border:1px solid rgba(233,220,192,.5);color:#e9dcc0;font-size:12px;padding:6px 14px;border-radius:4px;cursor:pointer;}
   body:not(.move-gps) .gps-only{display:none!important;}
   body.move-gps .manual-only{display:none!important;}
+  body:not(.native-app) .native-only{display:none!important;}
+  body.native-app .web-only{display:none!important;}
   .gps-box{display:flex;flex-direction:column;gap:6px;margin:10px 0;}
   .move-mode-row{display:flex;align-items:center;gap:8px;margin-top:12px;font-size:12px;color:var(--parchment-dim);flex-wrap:wrap;}
   .move-mode-row button{padding:4px 10px;font-size:12px;}
@@ -939,7 +941,9 @@
       <div class="panel">
         <h2>本日の移動距離</h2>
         <div class="price-detail manual-only">1日に進めるのは100kmまで。いまは「試作ボタン」の設定のため、実際の移動の代わりに下のボタンで距離を加えます。</div>
-        <div class="price-detail gps-only">1日に進めるのは100kmまで。アプリを開くたびに、前に開いた場所からの距離(直線)が加わります。</div>
+        <div class="price-detail gps-only web-only">1日に進めるのは100kmまで。アプリを開くたびに、前に開いた場所からの距離(直線)が加わります。</div>
+        <div class="price-detail gps-only native-only">1日に進めるのは100kmまで。スマホが数えた歩数(閉じている間の分も)と、前に開いた場所からの距離の大きい方が加わります。旅の途中なら、閉じている間に過ぎた日の分も隊は進みます。</div>
+        <div class="price-detail gps-only native-only">歩幅 <input type="number" id="strideInput" min="40" max="120" value="70" style="width:56px" onchange="setStride(this.value)"> cm</div>
         <div class="gps-box gps-only">
           <button class="buy" onclick="measureGeoDistance(true)">現在地から移動距離を測る</button>
           <div class="price-detail" id="geoStatus">—</div>
@@ -7773,6 +7777,7 @@ function refreshAllViews(){
   renderToday(); renderRoute(); renderMarket(); renderPlayer();
   if (typeof renderJournalRecent === "function") renderJournalRecent();
   renderMoveMode();
+  const st = document.getElementById("strideInput"); if (st && server.player.strideM) st.value = Math.round(server.player.strideM * 100);
 }
 
 // タイトル画面の「続きから旅を続ける」
@@ -8000,8 +8005,154 @@ renderMoveMode();
 setupTitleForSave();
 
 // ホーム画面に追加したアプリとして動かすための準備(公開先でのみ有効。ファイルを直接開いた場合は何もしない)
-if ("serviceWorker" in navigator && location.protocol === "https:") {
+if ("serviceWorker" in navigator && location.protocol === "https:" && !(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform())) {
   window.addEventListener("load", () => { navigator.serviceWorker.register("sw.js").catch(() => {}); });
+}
+
+/* ============ アプリ版(iPhone / Android): 歩数と現在地で移動距離を測る ============ */
+// アプリとして動いているときは、ブラウザ版の「開いた2地点の直線距離」に加えて、スマホが数えている歩数を読み込む。
+// 歩数はアプリを閉じている間も端末(ヘルスケア / Health Connect)が数えているので、往復や散歩も距離になる。
+// 電車などの長い移動は、前回の地点からの直線距離で補う(歩数の距離と比べて大きい方を採る。二重には数えない)。
+const IS_NATIVE_APP = !!(window.Capacitor && typeof Capacitor.isNativePlatform === "function" && Capacitor.isNativePlatform());
+const STRIDE_M_DEFAULT = 0.7;        // 歩幅(m)。旅立ち画面で変えられる
+const NATIVE_MEASURE_INTERVAL_MS = 5 * 60 * 1000; // 開いている間は5分ごとに測る
+const STEP_CATCHUP_MAX_DAYS = 14;     // 久しぶりに開いたとき、さかのぼって歩数を数える日数
+function nativePlugin(name){ return window.Capacitor && Capacitor.Plugins ? Capacitor.Plugins[name] : null; }
+
+function dateAddDays(dateStr, n){
+  const [y,m,d] = dateStr.split("-").map(Number);
+  return localDateString(new Date(y, m-1, d+n));
+}
+async function nativeHealthReady(){
+  const Health = nativePlugin("Health");
+  if (!Health) return false;
+  try {
+    const { available } = await Health.isHealthAvailable();
+    if (!available) return false;
+    if (!server.player.healthAsked) {
+      server.player.healthAsked = true;
+      await Health.requestHealthPermissions({ permissions: ["READ_STEPS"] });
+    }
+    return true;
+  } catch (e) { return false; }
+}
+// 指定した日から今日までの、1日ごとの歩数 { "2027-01-02": 8123, ... }
+async function queryDailySteps(fromDate){
+  const Health = nativePlugin("Health");
+  const [y,m,d] = fromDate.split("-").map(Number);
+  const { aggregatedData } = await Health.queryAggregated({
+    startDate: new Date(y, m-1, d).toISOString(),
+    endDate: new Date().toISOString(),
+    dataType: "steps",
+    bucket: "day",
+  });
+  const out = {};
+  (aggregatedData || []).forEach(s => { const k = localDateString(new Date(s.startDate)); out[k] = (out[k] || 0) + (s.value || 0); });
+  return out;
+}
+function nativeGetPosition(){
+  const Geo = nativePlugin("Geolocation");
+  if (Geo) return Geo.getCurrentPosition({ enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+  return new Promise((res, rej) => navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }));
+}
+// 前回の地点からの直線距離(km)。誤差が大きい・速すぎるときは0とし、起点だけ置き直す
+function geoStepFrom(pos){
+  const fix = { lat: pos.coords.latitude, lng: pos.coords.longitude, t: pos.timestamp || Date.now(), acc: pos.coords.accuracy };
+  if (fix.acc > GEO_MAX_ACCURACY_M) return { km: 0, note: "位置の精度が低い" };
+  const last = server.player.geo;
+  server.player.geo = fix;
+  if (!last) return { km: 0, note: "起点を記録" };
+  const km = haversineKm(last, fix);
+  const hours = Math.max((fix.t - last.t) / 3600000, 1/3600);
+  if (km < GEO_MIN_STEP_KM) return { km: 0 };
+  if (km / hours > GEO_MAX_SPEED_KMH) return { km: 0, note: "移動が速すぎる" };
+  return { km };
+}
+
+let nativeMeasuring = false;
+async function measureNativeMovement(announce){
+  if (nativeMeasuring || !server.player.gameStarted || server.player.moveMode !== "gps") return;
+  nativeMeasuring = true;
+  try {
+    setGeoStatus("歩数と現在地を確認しています…");
+    const stride = (server.player.strideM || STRIDE_M_DEFAULT);
+    const today = localDateString();
+    const ledger = server.player.stepLedger = server.player.stepLedger || {}; // 日付ごとに、すでに距離にした歩数
+    const healthOk = await nativeHealthReady();
+    let steps = {};
+    if (healthOk) {
+      const from = server.player.todayUTC < dateAddDays(today, -STEP_CATCHUP_MAX_DAYS) ? dateAddDays(today, -STEP_CATCHUP_MAX_DAYS) : server.player.todayUTC;
+      try { steps = await queryDailySteps(from < today ? from : today); } catch (e) { steps = {}; }
+      // 初めて歩数を使う日は、それまでの歩数を起点にする(旅を始める前の歩数は数えない)
+      if (ledger[today] === undefined && !server.player.stepsStarted) { ledger[today] = steps[today] || 0; server.player.stepsStarted = today; }
+    }
+    // 閉じている間に日付が変わっていた場合: その日の歩数を、その日のうちに進んだ距離として扱う。
+    // 旅の途中なら、隊はその日のうちに進んだことにする(行き先がなければ町で過ごした扱い)
+    let pastKm = 0, n = 0;
+    while (server.player.todayUTC < today && n < STEP_CATCHUP_MAX_DAYS) {
+      const d = server.player.todayUTC;
+      const newSteps = Math.max(0, (steps[d] || 0) - (ledger[d] || 0));
+      ledger[d] = Math.max(ledger[d] || 0, steps[d] || 0);
+      const km = newSteps * stride / 1000;
+      if (km >= 0.05) {
+        const added = serverReportDistance(Math.round(km * 10) / 10, `${d}の歩数(${newSteps.toLocaleString()}歩)`);
+        pastKm += added;
+        if (server.player.destinationCityId) spendAllDistance();
+      }
+      advanceDay(); n++;
+    }
+    if (server.player.todayUTC < today) { // 2週間以上空いた分は日付だけ合わせる
+      server.player.todayUTC = today; server.player.unspentDistance = 0; server.player.spentToday = 0;
+    }
+    // 今日の分: 歩数の距離と、前回の地点からの直線距離の大きい方
+    const newToday = healthOk ? Math.max(0, (steps[today] || 0) - (ledger[today] || 0)) : 0;
+    const stepKm = newToday * stride / 1000;
+    let geo = { km: 0 };
+    try { geo = geoStepFrom(await nativeGetPosition()); } catch (e) { geo = { km: 0, note: "現在地を取得できない" }; }
+    if (healthOk) ledger[today] = Math.max(ledger[today] || 0, steps[today] || 0);
+    const km = Math.max(stepKm, geo.km);
+    let added = 0;
+    if (km >= 0.05) added = serverReportDistance(Math.round(km * 10) / 10, geo.km > stepKm ? "移動(現在地)" : `歩数(${newToday.toLocaleString()}歩)`);
+    // 古い日付の記録は消す
+    Object.keys(ledger).forEach(k => { if (k < dateAddDays(today, -STEP_CATCHUP_MAX_DAYS - 1)) delete ledger[k]; });
+
+    const parts = [];
+    if (!healthOk) parts.push("歩数を読み込めないため、現在地だけで測っています");
+    if (pastKm > 0) parts.push(`閉じている間の${n}日分で${pastKm.toFixed(1)}km進みました`);
+    if (pastKm > 0 && typeof addJournal === "function") addJournal("depart", `アプリを閉じていた${n}日の間に、歩いた分(${pastKm.toFixed(1)}km)だけ旅が進んだ`);
+    parts.push(added > 0 ? `今日の分に${added.toFixed(1)}kmを加えました` : (km >= 0.05 ? "本日の上限(100km)に達しています" : "前回から新しい移動はありません"));
+    if (geo.note === "移動が速すぎる") parts.push("(速すぎる移動は数えていません)");
+    setGeoStatus(parts.join("。"));
+    if ((added > 0 || pastKm > 0) && announce !== "silent") showPushNotification("🐪", "移動距離が加わりました", `${(added + pastKm).toFixed(1)}km分`, "good");
+    renderToday(); renderRoute(); renderPlayer();
+    scheduleSave();
+  } finally {
+    nativeMeasuring = false;
+  }
+}
+function setStride(cm){
+  const v = Math.max(40, Math.min(120, Number(cm) || 70));
+  server.player.strideM = v / 100;
+  const el = document.getElementById("strideInput"); if (el) el.value = v;
+  scheduleSave();
+}
+
+if (IS_NATIVE_APP) {
+  document.body.classList.add("native-app");
+  // ブラウザ版の測り方を、アプリ版の測り方に置き換える
+  let nativeTimer = null;
+  measureGeoDistance = function(announce){ measureNativeMovement(announce); };
+  catchUpRealDate = function(){};          // 日付の更新は measureNativeMovement の中で、歩数と合わせて行う
+  startGeoWatch = function(){
+    if (nativeTimer || server.player.moveMode !== "gps") return;
+    nativeTimer = setInterval(() => measureNativeMovement("silent"), NATIVE_MEASURE_INTERVAL_MS);
+  };
+  stopGeoWatch = function(){ if (nativeTimer) clearInterval(nativeTimer); nativeTimer = null; };
+  defaultMoveMode = function(){ return "gps"; };
+  const gpsBtn = document.getElementById("moveModeGps"); if (gpsBtn) gpsBtn.textContent = "歩数と現在地";
+  const App = nativePlugin("App");
+  if (App && App.addListener) App.addListener("appStateChange", st => { if (st.isActive && server.player.gameStarted) measureNativeMovement(false); });
+  renderMoveMode();
 }
 </script>
 <div class="card-detail-overlay" id="cardDetailOverlay" style="display:none;" onclick="if(event.target===this)closeCardDetail()">
