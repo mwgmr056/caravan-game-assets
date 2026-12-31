@@ -664,6 +664,7 @@
   /* 都市・武将カード: 写真(都市画像・肖像)を枠の窓いっぱいに敷く。枠は交易品と同じ5段階を「縁の深さ」に流用 */
   .good-art.photo-art{background:#2b1b12;}
   .good-art.photo-art .flip-card-icon{inset:9%;width:82%;height:82%;object-fit:cover;}
+  .quest-clues{font-size:12px;color:var(--parchment-dim);margin:4px 0 6px;line-height:1.6;}
   .card-detail-overlay{position:fixed;inset:0;z-index:1200;background:rgba(10,6,4,.78);display:flex;align-items:center;justify-content:center;padding:16px;}
   .card-detail-panel{position:relative;width:100%;max-width:440px;max-height:88vh;display:flex;flex-direction:column;background:linear-gradient(160deg, var(--panel) 0%, var(--ink-navy-2) 100%);border:1px solid var(--gold);border-radius:10px;}
   .card-detail-close{position:absolute;top:10px;right:10px;z-index:2;}
@@ -3696,10 +3697,15 @@ function renderQuestLog(){
       const destCity = CITIES.find(c => c.id === q.targetCityId);
       const targetPerson = q.targetPersonId ? getPersonById(q.targetPersonId) : null;
       const targetLabel = q.completionType === "visit_person" ? (targetPerson ? targetPerson.npcName : "ある人物") + "(" + destCity.name + ")を訪ねる" : destCity.name + "へ赴く";
+      const clue = getHistoricalClueState(q);
+      const clueHtml = clue && !clue.revealed
+        ? `<b>${q.searchLabel}</b>(手がかり ${clue.found}/${clue.total})<br>次の手がかり: ${clue.nextHint}<br>`
+        : "";
+      const foundHtml = clue && clue.found > 0 ? `<div class="quest-clues">${q.clueStages.slice(0, clue.found).map(st => "・" + st.found).join("<br>")}</div>` : "";
       const issuer = getPersonById(q.issuerPersonId);
       return `
       <div class="quest-log-item">
-        ${issuer ? issuer.npcName : "ある人物"}よりの依頼: <b>${targetLabel}</b><br>
+        ${issuer ? issuer.npcName : "ある人物"}よりの依頼: ${clueHtml || `<b>${targetLabel}</b><br>`}${foundHtml}
         報酬 <span class="quest-reward">${q.reward}銀</span>(期限なし、史実に基づく特別な依頼)
       </div>
     `;
@@ -3814,13 +3820,56 @@ const HISTORICAL_QUESTS = [
       "一昨年、聖都エルサレムがサラディンの手に落ちた。いま西方の王たちは十字軍を起こそうとしているが、それだけでは心許ない。",
       "遥か東方には、キリストを信じる王が治める国があると伝えられている。人は彼を「司祭ヨハネ(プレスター・ジョン)」と呼ぶ。",
       "かつて我が先達アレクサンデル3世も、この王に宛てて書簡を送ったが、使者は戻らなかった。この書簡を、東方のキリスト教徒の王のもとへ届けてはくれぬか。",
-      "草原のトーラの地に、キリストを信じる部族の長がいると聞く。まずはそこを訪ねてほしい。",
+      "その王がどこにいるのか、確かなことは誰も知らぬ。東へ向かう道すがら、噂をたどってほしい。",
+      "まずは東方の教会について知る者を訪ねるとよい。コンスタンティノープルの聖職者や学者なら、何か知っていよう。",
     ],
     acceptLines: [
       "感謝する。神のご加護が、そなたの旅にあらんことを。",
     ],
     declineLines: [
       "そうか……。東方は遠い。無理を言ってすまなかった。",
+    ],
+    // 行き先は最初は伏せ、噂を3段階たどって明らかになる。各段階は、挙げた人物の誰か1人に会えば聞ける
+    hiddenTarget: true,
+    searchLabel: "東方のキリスト教徒の王を探す",
+    clueStages: [
+      {
+        personIds: ["patriarch_dositheos", "theodore_balsamon", "bohemond_iii"],
+        lines: [
+          "東方のキリスト教徒の王、か……。我らと教えを異にするが、東方には古くから「東方の教会」の信徒がいる。",
+          "ネストリオスの教えを奉じる者たちで、ペルシアを越え、遥か東へと広がっていった。その総主教は、いまもバグダードにおられるはずだ。",
+        ],
+        found: "東方の教会(ネストリウス派)の信徒が東へ広がっている。その総主教はバグダードにいるという",
+        nextHint: "東方の教会の総主教がいる町",
+      },
+      {
+        personIds: ["abd_al_latif", "ahmad_sufi", "al_nasir_abbas"],
+        lines: [
+          "キリスト教徒の総主教(カトリコス)なら、確かにこの町におられる。その信徒は、メルヴやサマルカンド、カシュガルを越え、草原の民の中にまでいると聞く。",
+          "東の果ての王の噂なら、カラ・キタイ(西遼)の都ベラサグンで尋ねるとよい。かの国の先の王は、かつてセルジュークの大軍を打ち破り、西方にまで名を轟かせたのだから。",
+        ],
+        found: "東方の教会の信徒は草原の民の中にまでいる。東の果ての王の噂は、カラ・キタイの都ベラサグンで聞けという",
+        nextHint: "カラ・キタイ(西遼)の都",
+      },
+      {
+        personIds: ["yelu_zhilugu", "yelu_talie"],
+        lines: [
+          "ほう、西方では我が祖父・耶律大石のことを「東方のキリスト教徒の王」と呼んでいるそうだな。カトワーンでセルジュークを破った話に、尾ひれが付いたのであろう。",
+          "だが、我らが信じるのは仏の教えだ。キリストを信じる王を探すのなら、草原のケレイト部を訪ねよ。その長トオリルは、トーラの地に天幕を張っている。",
+        ],
+        found: "キリストを信じる草原の部族、ケレイト部の長トオリルがトーラにいる",
+        nextHint: null,
+      },
+    ],
+    // 外れの手がかり(進み具合は変わらない)。寄り道の楽しみとして
+    clueDecoys: [
+      {
+        personIds: ["tamar"],
+        lines: [
+          "東方のキリスト教徒の王? ふふ、わたくしもキリストを信じる君主だけれど、王ではなく女王よ。",
+          "でも、その書簡の宛先がわたくしでないことは確かね。東の教会のことなら、もっと東で尋ねなさい。",
+        ],
+      },
     ],
     completionLines: [
       "ケレイト部の長トオリルに、ローマ教皇クレメンス3世よりの書簡を手渡した。天幕の奥には、十字架を掲げたネストリウス派の祭壇があった。",
@@ -5841,7 +5890,7 @@ function acceptPendingOffer(){
     server.player.activeHistoricalQuestIds.push(quest.id);
     quest.acceptLines.forEach(line => logEntry({ tag:"legend", text:`${offer.issuerNpcName}: 「${line}」` }));
     const destCity = CITIES.find(c => c.id === quest.targetCityId);
-    addJournal("quest", `${offer.issuerNpcName}の特別な頼みを引き受けた(${destCity ? destCity.name + "へ" : ""})`);
+    addJournal("quest", `${offer.issuerNpcName}の特別な頼みを引き受けた(${quest.hiddenTarget ? quest.searchLabel : (destCity ? destCity.name + "へ" : "")})`);
     server.player.pendingOffer = null;
     renderQuestLog();
     return;
@@ -8154,6 +8203,47 @@ if (IS_NATIVE_APP) {
   if (App && App.addListener) App.addListener("appStateChange", st => { if (st.isActive && server.player.gameStarted) measureNativeMovement(false); });
   renderMoveMode();
 }
+
+/* ============ 歴史クエストの手がかり(行き先を伏せ、噂をたどって明らかにする) ============ */
+function getHistoricalClueState(q){
+  if (!q.clueStages) return null;
+  const prog = (server.player.historicalClues || {})[q.id] || 0;
+  return { found: prog, total: q.clueStages.length, revealed: prog >= q.clueStages.length, nextHint: prog < q.clueStages.length ? (q.clueStages[prog - 1] ? q.clueStages[prog - 1].nextHint : "東方の教会について知る者(コンスタンティノープルなど)") : null };
+}
+function checkHistoricalClue(person){
+  if (!person || !server.player.activeHistoricalQuestIds.length) return;
+  if (!server.player.historicalClues) server.player.historicalClues = {};
+  server.player.activeHistoricalQuestIds.forEach(qid => {
+    const q = HISTORICAL_QUESTS.find(x => x.id === qid);
+    if (!q || !q.clueStages) return;
+    const prog = server.player.historicalClues[q.id] || 0;
+    const stage = q.clueStages[prog];
+    if (stage && stage.personIds.includes(person.id)) {
+      stage.lines.forEach(line => logEntry({ tag:"legend", text:`${person.npcName}: 「${line}」` }));
+      server.player.historicalClues[q.id] = prog + 1;
+      const done = prog + 1 >= q.clueStages.length;
+      addJournal("quest", `手がかりを得た(${prog + 1}/${q.clueStages.length}): ${stage.found}`);
+      showPushNotification("📜", done ? "書簡の届け先がわかった" : "手がかりを得た", done ? stage.found : `次の手がかり: ${stage.nextHint}`, "good");
+      renderQuestLog();
+      return;
+    }
+    const seen = server.player.historicalClues[q.id + ":decoys"] = server.player.historicalClues[q.id + ":decoys"] || [];
+    (q.clueDecoys || []).forEach(dc => {
+      if (dc.personIds.includes(person.id) && !seen.includes(person.id)) {
+        dc.lines.forEach(line => logEntry({ tag:"legend", text:`${person.npcName}: 「${line}」` }));
+        seen.push(person.id);
+      }
+    });
+  });
+}
+(function(){
+  // 拠点を訪ねたとき(市場・兵舎・学問所・礼拝所)と、到着時の世話役の出迎えで、手がかりを聞けるか判定する
+  const _check = checkHistoricalQuestCompletion;
+  checkHistoricalQuestCompletion = function(city, person){
+    checkHistoricalClue(person);
+    return _check.apply(this, arguments);
+  };
+})();
 </script>
 <div class="card-detail-overlay" id="cardDetailOverlay" style="display:none;" onclick="if(event.target===this)closeCardDetail()">
   <div class="card-detail-panel">
