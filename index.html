@@ -47,9 +47,14 @@
     border-radius:16px;padding:5px 14px;font-size:12px;font-family:"Cinzel","Noto Serif JP",serif;
     letter-spacing:0.05em;cursor:pointer;
   }
+  .sound-toggle-btn{right:70px;padding:5px 10px;}
+  .sound-panel{position:fixed;top:44px;right:10px;z-index:1300;background:var(--panel);border:1px solid var(--gold);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:10px;font-size:13px;color:var(--parchment);min-width:220px;}
+  .sound-panel label{display:flex;align-items:center;justify-content:space-between;gap:10px;}
+  .sound-panel input[type=range]{flex:1;accent-color:var(--gold);}
+  .sound-credit{font-size:11px;color:var(--parchment-dim);}
   .lang-toggle-btn:active{background:var(--gold);color:var(--ink-navy);}
   /* 一覧・市場などの画面を開いている間は、右上の「閉じる」と重なるため隠す(言語切替はメイン画面で行う) */
-  body:has(:is(.app-screen-overlay,.card-gallery-overlay):not([style*="display:none"]):not([style*="display: none"])) .lang-toggle-btn{display:none;}
+  body:has(:is(.app-screen-overlay,.card-gallery-overlay):not([style*="display:none"]):not([style*="display: none"])) .lang-toggle-btn,body:has(:is(.app-screen-overlay,.card-gallery-overlay):not([style*="display:none"]):not([style*="display: none"])) .sound-panel{display:none;}
 
   /* ---- チュートリアル画面(都市画像を背景に、人物画像+吹き出しで進行) ---- */
   .tutorial-overlay{
@@ -798,6 +803,13 @@
 </head>
 <body>
 <button id="langToggleBtn" class="lang-toggle-btn" onclick="toggleLanguage()">EN</button>
+<button id="soundToggleBtn" class="lang-toggle-btn sound-toggle-btn" onclick="toggleSoundPanel()">🔊</button>
+<div id="soundPanel" class="sound-panel" style="display:none;">
+  <label>音楽 <input type="range" id="bgmVolume" min="0" max="100" oninput="setVolume('bgm', this.value)"></label>
+  <label>効果音 <input type="range" id="seVolume" min="0" max="100" onchange="setVolume('se', this.value)"></label>
+  <div class="sound-credit">音楽: 甘茶の音楽工房 ほか</div>
+  <button class="util" onclick="toggleSoundPanel()">閉じる</button>
+</div>
 <div class="card-gallery-overlay" id="cardGalleryOverlay" style="display:none;">
   <div class="card-gallery-header">
     <div class="card-gallery-title" id="cardGalleryTitle">コレクション</div>
@@ -8242,6 +8254,148 @@ function checkHistoricalClue(person){
   checkHistoricalQuestCompletion = function(city, person){
     checkHistoricalClue(person);
     return _check.apply(this, arguments);
+  };
+})();
+
+/* ============ 音楽と効果音 ============ */
+// 音声はユーラシア千将伝と同じ素材。画像と同じく素材リポジトリに置き、そこから読み込む
+const AUDIO_BASE_URL = "https://raw.githubusercontent.com/mwgmr056/caravan-game-assets/main/audio/";
+const AUDIO_SETTINGS_KEY = "fuujin_audio_v1";
+const BGM_FADE_MS = 1200;
+const BGM_FILES = {
+  title: "bgm_title.mp3", land: "se_wind.mp3", sea: "bgm_sea.mp3",
+  japan: "bgm_japan.mp3", korea: "bgm_korea.mp3", china: "bgm_china.mp3", tibet: "bgm_tibet.mp3",
+  mongol_steppe: "bgm_mongol_steppe.mp3", islam: "bgm_islam.mp3", india: "bgm_india.mp3",
+  orthodox: "bgm_orthodox.mp3", catholic: "bgm_catholic.mp3",
+};
+const SE_FILES = { confirm:"se_confirm.mp3", cancel:"se_cancel.mp3", depart:"se_depart.mp3", bandit:"se_bandit.mp3", fanfare:"jingle_fanfare.mp3" };
+const audioState = { unlocked:false, bgmKey:null, bgmEl:null, duckUntil:0, lastSeAt:0, seCache:{} };
+
+function loadAudioSettings(){
+  try { const v = JSON.parse(localStorage.getItem(AUDIO_SETTINGS_KEY) || "null"); if (v) return v; } catch (e) {}
+  return { bgm: 0.35, se: 0.6 }; // 電車の中などで遊ぶことが多いため、初めは控えめ
+}
+let audioSettings = loadAudioSettings();
+function saveAudioSettings(){ try { localStorage.setItem(AUDIO_SETTINGS_KEY, JSON.stringify(audioSettings)); } catch (e) {} }
+
+// いま流すべき曲: タイトル画面 → タイトル曲 / 旅の途中 → 陸路は風の音・海路は海の曲 / 町 → その町の文化圏の曲
+function desiredBgmKey(){
+  const title = document.getElementById("titleOverlay");
+  if (!server.player.gameStarted || (title && title.style.display !== "none")) return "title";
+  if (server.player.destinationCityId) {
+    const cur = getCurrentCity();
+    const edge = cur && cur.adjacent.find(e => e.to === server.player.destinationCityId);
+    return edge && edge.route === "sea" ? "sea" : "land";
+  }
+  const city = getCurrentCity();
+  return city && BGM_FILES[city.culture] ? city.culture : "title";
+}
+function fadeTo(el, target, ms, done){
+  const start = el.volume, t0 = performance.now();
+  const step = now => {
+    const k = Math.min(1, (now - t0) / ms);
+    el.volume = Math.max(0, Math.min(1, start + (target - start) * k));
+    if (k < 1) requestAnimationFrame(step); else if (done) done();
+  };
+  requestAnimationFrame(step);
+}
+function bgmTargetVolume(){ return audioSettings.bgm * (performance.now() < audioState.duckUntil ? 0.25 : 1); }
+function updateBgm(){
+  if (!audioState.unlocked) return;
+  const key = desiredBgmKey();
+  if (key === audioState.bgmKey) {
+    if (audioState.bgmEl && Math.abs(audioState.bgmEl.volume - bgmTargetVolume()) > 0.02) fadeTo(audioState.bgmEl, bgmTargetVolume(), 400);
+    return;
+  }
+  audioState.bgmKey = key;
+  const old = audioState.bgmEl;
+  if (old) fadeTo(old, 0, BGM_FADE_MS, () => { old.pause(); old.src = ""; });
+  if (audioSettings.bgm <= 0) { audioState.bgmEl = null; return; }
+  const el = new Audio(AUDIO_BASE_URL + BGM_FILES[key]);
+  el.loop = true; el.volume = 0;
+  el.play().then(() => fadeTo(el, bgmTargetVolume(), BGM_FADE_MS)).catch(() => {});
+  audioState.bgmEl = el;
+}
+function playSe(name){
+  if (!audioState.unlocked || audioSettings.se <= 0 || !SE_FILES[name]) return;
+  audioState.lastSeAt = performance.now();
+  const base = audioState.seCache[name] || (audioState.seCache[name] = new Audio(AUDIO_BASE_URL + SE_FILES[name]));
+  const el = base.cloneNode();
+  el.volume = audioSettings.se;
+  el.play().catch(() => {});
+  if (name === "fanfare") { audioState.duckUntil = performance.now() + 10000; updateBgm(); setTimeout(updateBgm, 10100); }
+}
+// スマホは、画面に触れるまで音を出せない決まりがあるため、最初の操作で鳴らし始める
+function unlockAudio(){
+  if (audioState.unlocked) return;
+  audioState.unlocked = true;
+  Object.keys(SE_FILES).forEach(k => { audioState.seCache[k] = new Audio(AUDIO_BASE_URL + SE_FILES[k]); audioState.seCache[k].preload = "auto"; });
+  updateBgm();
+}
+document.addEventListener("pointerdown", unlockAudio, { capture: true });
+document.addEventListener("keydown", unlockAudio, { capture: true });
+// ボタンを押したときの音(閉じる系は取り消しの音)。出発などの専用の音が鳴った直後は重ねない
+document.addEventListener("click", e => {
+  const btn = e.target.closest && e.target.closest("button");
+  if (!btn || btn.disabled || btn.id === "soundToggleBtn") return;
+  if (performance.now() - audioState.lastSeAt < 200) return;
+  const label = btn.textContent || "";
+  playSe(/閉じる|戻る|やめる|キャンセル|断る|×/.test(label) ? "cancel" : "confirm");
+});
+setInterval(updateBgm, 1500);
+
+// 音量の設定(右上の🔊)
+function toggleSoundPanel(){
+  const p = document.getElementById("soundPanel");
+  p.style.display = p.style.display === "none" ? "" : "none";
+  document.getElementById("bgmVolume").value = Math.round(audioSettings.bgm * 100);
+  document.getElementById("seVolume").value = Math.round(audioSettings.se * 100);
+}
+function setVolume(kind, v){
+  audioSettings[kind] = Math.max(0, Math.min(100, Number(v))) / 100;
+  saveAudioSettings();
+  renderSoundButton();
+  if (kind === "bgm") {
+    if (audioSettings.bgm <= 0 && audioState.bgmEl) { audioState.bgmEl.pause(); audioState.bgmEl = null; audioState.bgmKey = null; }
+    else if (audioState.bgmEl) audioState.bgmEl.volume = bgmTargetVolume();
+    else { audioState.bgmKey = null; updateBgm(); }
+  } else playSe("confirm");
+}
+function renderSoundButton(){
+  const b = document.getElementById("soundToggleBtn");
+  if (b) b.textContent = audioSettings.bgm <= 0 && audioSettings.se <= 0 ? "🔇" : "🔊";
+}
+renderSoundButton();
+
+// 場面ごとの専用の音
+(function(){
+  const _depart = departFor;
+  departFor = function(){ const before = server.player.destinationCityId; const r = _depart.apply(this, arguments); if (!before && server.player.destinationCityId) playSe("depart"); updateBgm(); return r; };
+  const _arrive = onArriveAtCity;
+  onArriveAtCity = function(){ const r = _arrive.apply(this, arguments); setTimeout(updateBgm, 50); return r; };
+  const _toll = grantTollPermit;
+  grantTollPermit = function(){ const r = _toll.apply(this, arguments); if (server.player.gameStarted && !audioState.quiet) playSe("fanfare"); return r; };
+  // 旅を始めたときに開始地の通行許可が自動で出る分は、ファンファーレを鳴らさない
+  const _startA = startGame;
+  startGame = function(){ audioState.quiet = true; try { return _startA.apply(this, arguments); } finally { audioState.quiet = false; setTimeout(updateBgm, 50); } };
+  const _log = logEntry;
+  logEntry = function(entry){
+    const r = _log.apply(this, arguments);
+    if (entry && entry.tag === "bandit" && /襲われ|襲撃/.test(entry.text || "")) playSe("bandit");
+    return r;
+  };
+  const _push = showPushNotification;
+  showPushNotification = function(icon, title){
+    const r = _push.apply(this, arguments);
+    if (/枠が育ち|レベルアップ|コレクション達成|届け先がわかった/.test(title || "")) playSe("fanfare");
+    return r;
+  };
+  const _hq = checkHistoricalQuestCompletion;
+  checkHistoricalQuestCompletion = function(){
+    const before = server.player.completedHistoricalQuestIds.length;
+    const r = _hq.apply(this, arguments);
+    if (server.player.completedHistoricalQuestIds.length > before) playSe("fanfare");
+    return r;
   };
 })();
 </script>
